@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 import io
 import re
+from string import ascii_uppercase
 import struct
 import unicodedata
 from uuid import UUID
@@ -31,6 +32,9 @@ SYMBOL_CODES = {**GREEK, 'ϵ': 'e', 'ϱ': 'r', '∞': 0xa5, '±': 0xb1, '≤': 0
 STYLES = {'normal': 1, 'italic': 3, 'bold': 7, 'bold-italic': 9, 'monospace': 10}
 FANCY_NAMES = {'double-struck': 'DOUBLE-STRUCK', 'script': 'SCRIPT', 'fraktur': 'FRAKTUR'}
 BLACKBOARD_GLYPHS = {'ℝ': 0xa1, 'ℤ': 0xa2, 'ℂ': 0xa3, 'ℚ': 0xa4, 'ℕ': 0xa5}
+# MathType assigns script capitals consecutive MTCode values in its private-use range.
+SCRIPT_CAPITALS = dict(zip(range(0xf100, 0xf11a), ascii_uppercase, strict=True))
+SCRIPT_TYPEFACE = 127  # MTEF signed typeface -1, the first explicit font style.
 SHORT_ACCENTS = {'^': 9, '~': 8, '˜': 8, '¯': 17, '‾': 17, '˙': 2, '¨': 3}
 
 
@@ -54,24 +58,6 @@ def text_of(node: etree._Element) -> str:
     return ''.join(node.itertext()).strip()
 
 
-def char_record(char: str, style: int, flags: int = 0) -> bytes:
-    if char in ('\u2061', '\u2062', '\u2063', '\u2064'):
-        return b''
-    if char in BLACKBOARD_GLYPHS:
-        # MathType needs both MTCode and the position in its MT Extra font.
-        return bytes([2, flags | 4, 139]) + struct.pack('<H', ord(char)) + bytes([BLACKBOARD_GLYPHS[char]])
-    if char in mtef._OPERATOR_CODE:
-        code, font_code = mtef._OPERATOR_CODE[char]
-        return bytes([2, 4, 134]) + struct.pack('<H', code) + bytes([font_code])
-    if ord(char) > 0xffff or unicodedata.category(char) in ('Cc', 'Cs', 'Co'):
-        raise UnsupportedFormula(f'MathType 字符表未覆盖 {char!r}')
-    if style in (4, 5, 6) and char in SYMBOL_CODES:
-        mapping = SYMBOL_CODES[char]
-        code = ord(mapping) if isinstance(mapping, str) else mapping
-        return bytes([2, flags | 4, 128 + style]) + struct.pack('<H', ord(char)) + bytes([code])
-    return bytes([2, flags, 128 + style]) + struct.pack('<H', ord(char))
-
-
 @lru_cache(maxsize=128)
 def fancy_char(char: str, variant: str) -> str:
     role = 'CAPITAL' if char.isupper() else 'SMALL'
@@ -82,6 +68,32 @@ def fancy_char(char: str, variant: str) -> str:
         except KeyError:
             continue
     raise UnsupportedFormula(f'不支持 {variant} 字体的 {char!r}')
+
+
+SCRIPT_CAPITAL_GLYPHS = {
+    fancy_char(letter, 'script'): (code, ord(letter)) for code, letter in SCRIPT_CAPITALS.items()
+}
+
+
+def char_record(char: str, style: int, flags: int = 0) -> bytes:
+    if char in ('\u2061', '\u2062', '\u2063', '\u2064'):
+        return b''
+    if char in BLACKBOARD_GLYPHS:
+        # MathType needs both MTCode and the position in its MT Extra font.
+        return bytes([2, flags | 4, 139]) + struct.pack('<H', ord(char)) + bytes([BLACKBOARD_GLYPHS[char]])
+    if char in SCRIPT_CAPITAL_GLYPHS:
+        code, position = SCRIPT_CAPITAL_GLYPHS[char]
+        return bytes([2, flags | 4, SCRIPT_TYPEFACE]) + struct.pack('<H', code) + bytes([position])
+    if char in mtef._OPERATOR_CODE:
+        code, font_code = mtef._OPERATOR_CODE[char]
+        return bytes([2, 4, 134]) + struct.pack('<H', code) + bytes([font_code])
+    if ord(char) > 0xffff or unicodedata.category(char) in ('Cc', 'Cs', 'Co'):
+        raise UnsupportedFormula(f'MathType 字符表未覆盖 {char!r}')
+    if style in (4, 5, 6) and char in SYMBOL_CODES:
+        mapping = SYMBOL_CODES[char]
+        code = ord(mapping) if isinstance(mapping, str) else mapping
+        return bytes([2, flags | 4, 128 + style]) + struct.pack('<H', ord(char)) + bytes([code])
+    return bytes([2, flags, 128 + style]) + struct.pack('<H', ord(char))
 
 
 def token(node: etree._Element, variant: str | None) -> bytes:
@@ -220,6 +232,13 @@ def compound_object(mathml: str, display: bool) -> bytes:
     preamble = preamble.replace(b'Arial\x00', b'Times New Roman\x00', 1)
     # Configure user styles 1 and 2 for bold italic and monospace.
     preamble[-7:] = b'\x01\x03\x03\x00\x04\x00\x01\x00'
+    if any(node.get('mathvariant') == 'script' for node in root.iter()) or any(
+        char in SCRIPT_CAPITAL_GLYPHS for text in root.itertext() for char in text
+    ):
+        # Append a sixth encoding and font, and bind them to the first explicit style.
+        marker = b'MT Extra Tiger\x00'
+        script_font = b'\x13EuclidMath1\x00\x11\x06Euclid Math One\x00\x08\x06\x00'
+        preamble = preamble.replace(marker, marker + script_font, 1)
     native = bytes(preamble) + b'\x0a' + line(body) + END
     if len(native) + 28 >= 4096:
         raise UnsupportedFormula('此公式超过当前 OLE 对象的长度上限')

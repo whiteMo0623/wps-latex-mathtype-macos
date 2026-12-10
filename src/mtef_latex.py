@@ -16,6 +16,7 @@ import unicodedata
 import olefile
 
 from fragments import MAX_FORMULAS
+from mtef_writer import SCRIPT_CAPITALS
 
 
 MAX_OLE_BYTES = 512 * 1024
@@ -348,6 +349,8 @@ def math_char(code: int) -> str:
         return ESCAPES[char]
     if char.isascii() and char.isprintable() and char != '^':
         return char
+    if code in SCRIPT_CAPITALS:
+        return command('mathcal', SCRIPT_CAPITALS[code])
     name = unicodedata.name(char, '')
     fancy = re.fullmatch(r'(?:MATHEMATICAL )?(DOUBLE-STRUCK|FRAKTUR|SCRIPT) (CAPITAL|SMALL) ([A-Z])', name)
     if fancy:

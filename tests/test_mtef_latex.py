@@ -9,7 +9,7 @@ SRC = Path(os.environ.get('MATHTYPE_SRC', Path(__file__).resolve().parents[1] / 
 sys.path.insert(0, str(SRC))
 
 from convert import Match, Renderer
-from mtef_latex import decode_batch, equation_to_latex
+from mtef_latex import decode_batch, equation_to_latex, read_native
 from mtef_writer import compound_object
 
 
@@ -25,6 +25,22 @@ class MathTypeToLatexTests(unittest.TestCase):
         formulas = [equation_to_latex(item) for item in native]
         self.assertEqual([item['latex'] for item in formulas], cases)
         self.assertFalse(any(item['display'] for item in formulas))
+
+    def test_calligraphic_capitals_round_trip(self):
+        cases = [
+            (r'\mathcal N_i', False, r'\mathcal{N}_{i}'),
+            (r'\delta_i=s_i-\sum_{j\in\mathcal N_i}(Q^d_{ij}/c_p+F^a_{ij})/(\rho V_i)', True,
+             r'\delta_{i}=s_{i}-\sum\limits_{j\in\mathcal{N}_{i}}(Q_{ij}^{d}/c_{p}+F_{ij}^{a})/(\rho V_{i})'),
+            (r'N+\mathcal{B}+𝒩+\mathcal{Z}', False, r'N+\mathcal{B}+\mathcal{N}+\mathcal{Z}'),
+        ]
+        with Renderer() as renderer:
+            for latex, display, expected in cases:
+                with self.subTest(latex=latex):
+                    ole, *_ = renderer.convert(Match(0, len(latex), latex, display), 11)
+                    native = read_native(ole)
+                    self.assertIn(b'\x11\x06Euclid Math One\x00', native)
+                    self.assertIn(bytes.fromhex('02 04 7f 0d f1 4e'), native)
+                    self.assertEqual(equation_to_latex(ole), {'latex': expected, 'display': display})
 
     def test_display_math_survives_the_wps_compound_header(self):
         mathml = '<math><mfrac><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mi>c</mi></mfrac></math>'
